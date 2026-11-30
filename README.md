@@ -49,6 +49,7 @@ Examples:
 ```sh
 telnet example.com
 telnet -4 example.com 2323
+telnet -6 example.com 2323
 telnet --term vt100 localhost 23
 telnet --tls secure.example.com          # TLS on port 992
 telnet --tls --insecure 192.0.2.1 992    # skip certificate checks
