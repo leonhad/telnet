@@ -70,7 +70,7 @@ output code page. On POSIX the
 client calls `setlocale(LC_ALL, "")` and relies on the terminal locale (for
 example `LANG=en_US.UTF-8`).
 
-Local echo and command-line editing understand multi-byte characters:
+Local echo and command-line editing understand multibyte characters:
 backspace removes a whole codepoint, and East Asian/emoji characters are
 treated as two columns. Telnet IAC escaping works on bytes, so UTF-8 passes
 through the protocol unchanged.
@@ -132,11 +132,10 @@ help, ?         list commands
 - NAWS updates on terminal resize.
 - Network Virtual Terminal input/output translation (`CRLF`, `CR NUL`, lone `LF`).
 - Typed backslash escapes for newlines, control characters and raw bytes.
-- Ctrl+C interrupts the session and restores the terminal state.
 - ANSI/VT sequences from the server rendered by the local terminal.
 - Local echo that yields to remote echo during negotiation, with an override.
 - Optional TLS transport with certificate/host verification (Schannel on
-  Windows, OpenSSL elsewhere); all Telnet behaviour is unchanged over TLS.
+  Windows, OpenSSL elsewhere); all Telnet behavior is unchanged over TLS.
 - UTF-8 input, output and local echo, including wide characters and emoji.
 - Winsock on Windows, BSD sockets/POSIX termios elsewhere.
 
