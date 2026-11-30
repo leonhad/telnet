@@ -150,8 +150,13 @@ void port_write_utf8(PortTerminal *term, const unsigned char *data, const size_t
                 continue;
             }
 
-            /* The pending lead byte was not a valid UTF-8 sequence. */
-            write_replacement(term);
+            /* The pending sequence was cut short. When ASCII follows, the
+             * server most likely truncated it (for example by flushing its
+             * output on Ctrl+C), so drop the fragment instead of showing a
+             * replacement character before the text. */
+            if (c >= 0x80) {
+                write_replacement(term);
+            }
             term->utf8_pending_len = 0;
             term->utf8_pending_need = 0;
         }
@@ -175,11 +180,10 @@ void port_write_utf8(PortTerminal *term, const unsigned char *data, const size_t
 }
 
 void port_flush_utf8(PortTerminal *term) {
-    if (term != NULL && term->console_output && term->utf8_pending_len > 0) {
-        write_replacement(term);
-        term->utf8_pending_len = 0;
-        term->utf8_pending_need = 0;
-    }
+    /* An incomplete sequence stays buffered: its remaining bytes may arrive in
+     * the next network read, and a truncated one is dropped silently when
+     * ASCII text follows it. */
+    (void) term;
     fflush(stdout);
 }
 
