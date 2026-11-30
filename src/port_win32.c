@@ -371,23 +371,6 @@ int port_wait(PortTerminal *term, const NetSocket sock, int timeout_ms,
     return 0;
 }
 
-/* Remove Ctrl+C bytes from redirected input; 0x03 cannot occur inside UTF-8. */
-static int consume_interrupt_bytes(unsigned char *buf, const size_t len, size_t *kept) {
-    size_t out = 0;
-    int found = 0;
-
-    for (size_t i = 0; i < len; ++i) {
-        if (buf[i] == 0x03) {
-            found = 1;
-        } else {
-            buf[out++] = buf[i];
-        }
-    }
-
-    *kept = out;
-    return found;
-}
-
 /* Console navigation keys do not produce a Unicode character. Send the VT
  * sequences expected by remote shells and line editors instead of dropping
  * them (or emitting NUL). */
@@ -430,24 +413,13 @@ static const unsigned char *console_key_sequence(const WORD vk, size_t *len) {
     }
 }
 
-int port_read_input(PortTerminal *term, unsigned char *buf, const size_t len, int *interrupted) {
-    if (interrupted != NULL) {
-        *interrupted = 0;
-    }
-
+int port_read_input(PortTerminal *term, unsigned char *buf, const size_t len) {
     if (!term->console_input) {
         DWORD n = 0;
-        size_t kept = 0;
         if (!ReadFile(term->input, buf, len, &n, NULL) || n == 0) {
             return -1;
         }
-
-        if (consume_interrupt_bytes(buf, (size_t) n, &kept) &&
-            interrupted != NULL) {
-            *interrupted = 1;
-        }
-
-        return (int) kept;
+        return (int) n;
     }
 
     INPUT_RECORD records[64];
@@ -471,16 +443,6 @@ int port_read_input(PortTerminal *term, unsigned char *buf, const size_t len, in
             continue;
         }
 
-        const int ctrl_c = key->uChar.UnicodeChar == 0x03 ||
-                           (key->wVirtualKeyCode == 'C' && (key->dwControlKeyState & (LEFT_CTRL_PRESSED | RIGHT_CTRL_PRESSED)) != 0);
-
-        if (ctrl_c) {
-            term->pending_high = 0;
-            if (interrupted != NULL) {
-                *interrupted = 1;
-            }
-            continue;
-        }
         const unsigned char *seq = console_key_sequence(key->wVirtualKeyCode, &seq_len);
         if (seq != NULL) {
             /* A pending UTF-16 high surrogate cannot be completed by a

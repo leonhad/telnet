@@ -168,17 +168,12 @@ int port_wait(PortTerminal *term, NetSocket sock, int timeout_ms,
     return 0;
 }
 
-int port_read_input(PortTerminal *term, unsigned char *buf, size_t len,
-                    int *interrupted)
+int port_read_input(PortTerminal *term, unsigned char *buf, size_t len)
 {
     ssize_t n;
     ssize_t i;
-    size_t kept = 0;
 
     (void)term;
-    if (interrupted != NULL) {
-        *interrupted = 0;
-    }
     n = read(STDIN_FILENO, buf, len);
     if (n < 0) {
         return (errno == EINTR || errno == EAGAIN) ? 0 : -1;
@@ -186,23 +181,14 @@ int port_read_input(PortTerminal *term, unsigned char *buf, size_t len,
     if (n == 0) {
         return -1;
     }
-    /* ISIG is disabled in raw mode, so Ctrl+C arrives as byte 0x03. */
     for (i = 0; i < n; ++i) {
-        if (buf[i] == 0x03) {
-            if (interrupted != NULL) {
-                *interrupted = 1;
-            }
-        } else {
-            /* Some terminals send BS for Backspace; Telnet line discipline
-             * expects DEL. Typed \b is decoded later and stays a raw BS. */
-            if (buf[i] == '\b') {
-                buf[kept++] = 0x7f;
-            } else {
-                buf[kept++] = buf[i];
-            }
+        /* Some terminals send BS for Backspace; Telnet line discipline
+         * expects DEL. Typed \b is decoded later and stays a raw BS. */
+        if (buf[i] == '\b') {
+            buf[i] = 0x7f;
         }
     }
-    return (int)kept;
+    return (int)n;
 }
 
 int port_size_changed(PortTerminal *term)

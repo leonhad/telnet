@@ -69,10 +69,9 @@ int port_wait(PortTerminal *term, NetSocket sock, int timeout_ms,
 void port_write_utf8(PortTerminal *term, const unsigned char *data, size_t len);
 void port_flush_utf8(PortTerminal *term);
 
-/* Read bytes from stdin. Ctrl+C is consumed and reported through interrupted.
- * Returns byte count, 0 when nothing is available, or -1 on EOF/error. */
-int port_read_input(PortTerminal *term, unsigned char *buf, size_t len,
-                    int *interrupted);
+/* Read bytes from stdin. Returns byte count, 0 when nothing is available, or
+ * -1 on EOF/error. */
+int port_read_input(PortTerminal *term, unsigned char *buf, size_t len);
 
 /* Report (and consume) a terminal resize notification. */
 int port_size_changed(PortTerminal *term);

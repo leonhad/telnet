@@ -21,25 +21,12 @@
 
 static volatile sig_atomic_t g_stop = 0;
 
-#ifdef _WIN32
-static BOOL WINAPI on_ctrl_event(const DWORD type) {
-    (void) type;
-    g_stop = 1;
-    return TRUE;
-}
-#else
+#ifndef _WIN32
 static void on_signal(int sig) {
     (void) sig;
     g_stop = 1;
 }
 #endif
-
-/* Ctrl+C breaks the session locally. Cleanup is performed by the main loop. */
-static void break_execution(void) {
-    g_stop = 1;
-    fputs("\r\nInterrupted.\r\n", stdout);
-    fflush(stdout);
-}
 
 static void print_help(const char *prog) {
     printf("Usage: %s [options] <host> [port]\n"
@@ -440,7 +427,6 @@ static CommandResult command_mode(PortTerminal *term, const NetSocket sock, TlsC
             int stdin_ready = 0;
             int sock_ready = 0;
             int resized = 0;
-            int interrupted = 0;
 
             const size_t pending = tls_pending(tls);
             if (port_wait(term, sock, pending > 0 ? 0 : 100,
@@ -467,12 +453,7 @@ static CommandResult command_mode(PortTerminal *term, const NetSocket sock, TlsC
                 continue;
             }
 
-            const int n = port_read_input(term, buf, sizeof(buf), &interrupted);
-            if (interrupted) {
-                break_execution();
-                result = CMD_QUIT;
-                break;
-            }
+            const int n = port_read_input(term, buf, sizeof(buf));
             if (n < 0) {
                 result = CMD_QUIT;
                 break;
@@ -660,15 +641,12 @@ int main(int argc, char **argv) {
         return 1;
     }
 
-#ifdef _WIN32
-    (void) SetConsoleCtrlHandler(on_ctrl_event, TRUE);
-#else
+#ifndef _WIN32
     {
         struct sigaction sa;
         memset(&sa, 0, sizeof(sa));
         sa.sa_handler = on_signal;
         sigemptyset(&sa.sa_mask);
-        sigaction(SIGINT, &sa, NULL);
         sigaction(SIGTERM, &sa, NULL);
     }
 #endif
@@ -725,7 +703,6 @@ int main(int argc, char **argv) {
         int sock_ready = 0;
         int resized = 0;
         size_t tls_ready;
-        int interrupted = 0;
 
         tls_ready = tls_pending(tls);
         if (port_wait(terminal, sock, tls_ready > 0 ? 0 : 200,
@@ -748,13 +725,7 @@ int main(int argc, char **argv) {
         }
 
         if (stdin_ready) {
-            int n = port_read_input(terminal, buf, sizeof(buf), &interrupted);
-            if (interrupted) {
-                break_execution();
-                quit = 1;
-                buf_free(&pending);
-                break;
-            }
+            int n = port_read_input(terminal, buf, sizeof(buf));
             if (n < 0) {
                 fputs("\r\nInput closed.\r\n", stdout);
                 break;
