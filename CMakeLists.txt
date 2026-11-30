@@ -49,6 +49,9 @@ add_executable(telnet src/main.c)
 target_link_libraries(telnet PRIVATE telnet_proto telnet_port telnet_tls telnet_utf8 telnet_special)
 
 if(WIN32)
+    set(TELNET_RESOURCE_FILE "${CMAKE_CURRENT_BINARY_DIR}/telnet.rc")
+    configure_file(src/telnet.rc.in "${TELNET_RESOURCE_FILE}" @ONLY)
+    target_sources(telnet PRIVATE "${TELNET_RESOURCE_FILE}")
     target_link_libraries(telnet PRIVATE ws2_32)
 endif()
 
