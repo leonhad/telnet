@@ -104,10 +104,6 @@ ANSI/VT sequences received from the server (colors, cursor movement, and other
 control sequences) are passed to the terminal. Windows enables virtual terminal
 processing while connected; POSIX terminals normally interpret them already.
 
-Press **Ctrl+C** to interrupt and close the session; the terminal state is
-restored before exit. To send the raw ETX byte (`0x03`) to the remote server,
-type `\x03` instead.
-
 Press **Ctrl-]** for a local command prompt:
 
 ```text
