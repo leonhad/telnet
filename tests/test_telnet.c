@@ -162,6 +162,38 @@ int main(void)
     assert(t.out.len > 5);
     assert(memcmp(t.out.data + 4, "vt100", 5) == 0);
 
+    /* Subnegotiation storage is bounded and oversized requests are ignored. */
+    {
+        static const unsigned char start_sub[] = {IAC, SB, NEW_ENVIRON, 1};
+        static const unsigned char end_sub[] = {IAC, SE};
+        static const unsigned char valid_send[] = {IAC, SB, NEW_ENVIRON, 1, IAC, SE};
+        unsigned char boundary_payload[TELNET_MAX_SUBNEGOTIATION - 1] = {0};
+        unsigned char payload[512] = {0};
+
+        t.newenv_requested = 0;
+        telnet_feed(&t, start_sub, sizeof(start_sub));
+        telnet_feed(&t, boundary_payload, sizeof(boundary_payload));
+        assert(t.sub.len == TELNET_MAX_SUBNEGOTIATION);
+        assert(t.sub.cap <= TELNET_MAX_SUBNEGOTIATION);
+        telnet_feed(&t, end_sub, sizeof(end_sub));
+        assert(t.newenv_requested == 1);
+
+        t.newenv_requested = 0;
+        telnet_feed(&t, start_sub, sizeof(start_sub));
+        for (size_t i = 0; i < 16; ++i) {
+            telnet_feed(&t, payload, sizeof(payload));
+            assert(t.sub.len <= TELNET_MAX_SUBNEGOTIATION);
+            assert(t.sub.cap <= TELNET_MAX_SUBNEGOTIATION);
+        }
+        telnet_feed(&t, end_sub, sizeof(end_sub));
+        assert(t.sub.len == 0);
+        assert(t.newenv_requested == 0);
+
+        telnet_feed(&t, valid_send, sizeof(valid_send));
+        assert(t.newenv_requested == 1);
+        t.newenv_requested = 0;
+    }
+
     feed_literal(&t, "plain");
     expect_buf(&t.text, (const unsigned char *)"plain", 5);
 

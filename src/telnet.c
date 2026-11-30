@@ -30,7 +30,9 @@ typedef enum {
     STATE_DO,
     STATE_DONT,
     STATE_SUB,
-    STATE_SUB_IAC
+    STATE_SUB_IAC,
+    STATE_SUB_DISCARD,
+    STATE_SUB_DISCARD_IAC
 } ParseState;
 
 static void neg(Telnet *t, const unsigned char verb, const unsigned char opt) {
@@ -105,6 +107,22 @@ static void handle_dont(const Telnet *t, const unsigned char opt) {
     /* No reply, to avoid acknowledgement loops. */
 }
 
+static void begin_subnegotiation(Telnet *t) {
+    buf_clear(&t->sub);
+    t->subopt = 0;
+    t->state = STATE_SUB;
+}
+
+static int append_subnegotiation_byte(Telnet *t, const unsigned char c) {
+    if (t->sub.len >= TELNET_MAX_SUBNEGOTIATION || buf_putc(&t->sub, c) != 0) {
+        buf_free(&t->sub);
+        t->subopt = 0;
+        t->state = STATE_SUB_DISCARD;
+        return -1;
+    }
+    return 0;
+}
+
 static void finish_subnegotiation(Telnet *t) {
     if (t->subopt == TEL_OPT_TERM) {
         t->term_requested = 1;
@@ -132,6 +150,8 @@ static void handle_command(Telnet *t, const unsigned char c) {
         case DONT: next_state = STATE_DONT;
             break;
         case SB: next_state = STATE_SUB;
+            buf_clear(&t->sub);
+            t->subopt = 0;
             break;
         case IAC:
             (void) buf_putc(&t->text, IAC);
@@ -238,7 +258,7 @@ void telnet_feed(Telnet *t, const unsigned char *data, const size_t len) {
                 } else if (t->subopt == 0) {
                     t->subopt = c;
                 } else {
-                    (void) buf_putc(&t->sub, c);
+                    (void) append_subnegotiation_byte(t, c);
                 }
                 break;
 
@@ -246,13 +266,36 @@ void telnet_feed(Telnet *t, const unsigned char *data, const size_t len) {
                 if (c == SE) {
                     finish_subnegotiation(t);
                 } else if (c == IAC) {
-                    (void) buf_putc(&t->sub, IAC);
-                    t->state = STATE_SUB;
+                    if (append_subnegotiation_byte(t, IAC) == 0) {
+                        t->state = STATE_SUB;
+                    }
                 } else {
                     /* Malformed subnegotiation: resynchronize. */
                     buf_clear(&t->sub);
                     t->subopt = 0;
-                    t->state = c == SB ? STATE_SUB : STATE_DATA;
+                    if (c == SB) {
+                        begin_subnegotiation(t);
+                    } else {
+                        t->state = STATE_DATA;
+                    }
+                }
+                break;
+
+            case STATE_SUB_DISCARD:
+                if (c == IAC) {
+                    t->state = STATE_SUB_DISCARD_IAC;
+                }
+                break;
+
+            case STATE_SUB_DISCARD_IAC:
+                if (c == SE) {
+                    t->state = STATE_DATA;
+                } else if (c == IAC) {
+                    t->state = STATE_SUB_DISCARD;
+                } else if (c == SB) {
+                    begin_subnegotiation(t);
+                } else {
+                    t->state = STATE_DATA;
                 }
                 break;
 

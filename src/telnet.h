@@ -17,6 +17,10 @@ enum {
 };
 
 enum {
+    TELNET_MAX_SUBNEGOTIATION = 4096
+};
+
+enum {
     TELNET_ECHO_AUTO = 0,
     TELNET_ECHO_ON = 1,
     TELNET_ECHO_OFF = 2
