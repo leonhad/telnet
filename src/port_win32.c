@@ -375,46 +375,82 @@ int port_wait(PortTerminal *term, const NetSocket sock, int timeout_ms,
     return 0;
 }
 
+/* xterm encodes modifier chords on cursor keys as CSI 1 ; <modifier> <final>
+ * (or CSI <number> ; <modifier> ~ for the editing keys). The modifier is
+ * 1 + Shift (1) + Alt (2) + Ctrl (4). */
+static unsigned console_key_modifier(const DWORD state) {
+    unsigned mod = 1;
+
+    if ((state & SHIFT_PRESSED) != 0) {
+        mod += 1;
+    }
+    if ((state & (LEFT_ALT_PRESSED | RIGHT_ALT_PRESSED)) != 0) {
+        mod += 2;
+    }
+    if ((state & (LEFT_CTRL_PRESSED | RIGHT_CTRL_PRESSED)) != 0) {
+        mod += 4;
+    }
+    return mod;
+}
+
 /* Console navigation keys do not produce a Unicode character. Send the VT
  * sequences expected by remote shells and line editors instead of dropping
- * them (or emitting NUL). */
-static const unsigned char *console_key_sequence(const WORD vk, size_t *len) {
-    static const unsigned char up[] = {0x1B, '[', 'A'};
-    static const unsigned char down[] = {0x1B, '[', 'B'};
-    static const unsigned char right[] = {0x1B, '[', 'C'};
-    static const unsigned char left[] = {0x1B, '[', 'D'};
-    static const unsigned char home[] = {0x1B, '[', 'H'};
-    static const unsigned char end[] = {0x1B, '[', 'F'};
-    static const unsigned char page_up[] = {0x1B, '[', '5', '~'};
-    static const unsigned char page_down[] = {0x1B, '[', '6', '~'};
-    static const unsigned char insert[] = {0x1B, '[', '2', '~'};
-    static const unsigned char del[] = {0x1B, '[', '3', '~'};
+ * them (or emitting NUL). Modifiers are preserved so Ctrl-Left/Ctrl-Right
+ * reach readline as word motion instead of a plain cursor move.
+ * Returns the sequence length, or 0 when the key is not a navigation key. */
+static size_t console_key_sequence(const WORD vk, const DWORD state,
+                                   unsigned char *out, const size_t cap) {
+    static const struct {
+        WORD vk;
+        unsigned char plain[4];
+        size_t len;
+        unsigned char final;
+        unsigned char number;
+    } keys[] = {
+        {VK_UP, {0x1B, '[', 'A'}, 3, 'A', 0},
+        {VK_DOWN, {0x1B, '[', 'B'}, 3, 'B', 0},
+        {VK_RIGHT, {0x1B, '[', 'C'}, 3, 'C', 0},
+        {VK_LEFT, {0x1B, '[', 'D'}, 3, 'D', 0},
+        {VK_HOME, {0x1B, '[', 'H'}, 3, 'H', 0},
+        {VK_END, {0x1B, '[', 'F'}, 3, 'F', 0},
+        {VK_PRIOR, {0x1B, '[', '5', '~'}, 4, 0, '5'},
+        {VK_NEXT, {0x1B, '[', '6', '~'}, 4, 0, '6'},
+        {VK_INSERT, {0x1B, '[', '2', '~'}, 4, 0, '2'},
+        {VK_DELETE, {0x1B, '[', '3', '~'}, 4, 0, '3'},
+    };
+    const unsigned mod = console_key_modifier(state);
 
-    *len = 0;
-    switch (vk) {
-        case VK_UP: *len = sizeof(up);
-            return up;
-        case VK_DOWN: *len = sizeof(down);
-            return down;
-        case VK_RIGHT: *len = sizeof(right);
-            return right;
-        case VK_LEFT: *len = sizeof(left);
-            return left;
-        case VK_HOME: *len = sizeof(home);
-            return home;
-        case VK_END: *len = sizeof(end);
-            return end;
-        case VK_PRIOR: *len = sizeof(page_up);
-            return page_up;
-        case VK_NEXT: *len = sizeof(page_down);
-            return page_down;
-        case VK_INSERT: *len = sizeof(insert);
-            return insert;
-        case VK_DELETE: *len = sizeof(del);
-            return del;
-        default:
-            return NULL;
+    for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); ++i) {
+        if (keys[i].vk != vk) {
+            continue;
+        }
+        if (mod == 1) {
+            if (keys[i].len > cap) {
+                return 0;
+            }
+            memcpy(out, keys[i].plain, keys[i].len);
+            return keys[i].len;
+        }
+        if (cap < 6) {
+            return 0;
+        }
+        out[0] = 0x1B;
+        out[1] = '[';
+        /* The console modifier value is 1..8, so a single digit fits. */
+        if (keys[i].final != 0) {
+            out[2] = '1';
+            out[3] = ';';
+            out[4] = (unsigned char) ('0' + mod);
+            out[5] = keys[i].final;
+        } else {
+            out[2] = keys[i].number;
+            out[3] = ';';
+            out[4] = (unsigned char) ('0' + mod);
+            out[5] = '~';
+        }
+        return 6;
     }
+    return 0;
 }
 
 int port_read_input(PortTerminal *term, unsigned char *buf, const size_t len) {
@@ -435,6 +471,7 @@ int port_read_input(PortTerminal *term, unsigned char *buf, const size_t len) {
     }
 
     for (DWORD i = 0; i < count; ++i) {
+        unsigned char seq[6];
         size_t seq_len;
         WORD repeat;
 
@@ -447,8 +484,10 @@ int port_read_input(PortTerminal *term, unsigned char *buf, const size_t len) {
             continue;
         }
 
-        const unsigned char *seq = console_key_sequence(key->wVirtualKeyCode, &seq_len);
-        if (seq != NULL) {
+        seq_len = console_key_sequence(key->wVirtualKeyCode,
+                                       key->dwControlKeyState, seq,
+                                       sizeof(seq));
+        if (seq_len > 0) {
             /* A pending UTF-16 high surrogate cannot be completed by a
                  * navigation key, so discard it rather than corrupting the
                  * next printable character. */

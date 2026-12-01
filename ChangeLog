@@ -1,3 +1,8 @@
-2016-11-30  Leonardo Alves da Costa <leonhad@gmail.com>
+2026-12-01  Leonardo Alves da Costa <leonhad@gmail.com>
 
-		* Added basic telnet support.
+	* Fixed Ctrl+arrows keys combination.
+	* Removed program icon to reduce executable size.
+
+2026-11-30  Leonardo Alves da Costa <leonhad@gmail.com>
+
+	* Added basic telnet support.
