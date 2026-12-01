@@ -1,5 +1,7 @@
 2026-12-01  Leonardo Alves da Costa <leonhad@gmail.com>
 
+	* Fixed the -l command.
+	* Resolve security and robustness findings.
 	* Fixed Ctrl+arrows keys combination.
 	* Removed program icon to reduce executable size.
 
