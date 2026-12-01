@@ -1,5 +1,8 @@
 #include "utf8.h"
 
+/* Test checks must run in every build type, including Release where the
+ * compiler would otherwise define NDEBUG and drop the assertions. */
+#undef NDEBUG
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
