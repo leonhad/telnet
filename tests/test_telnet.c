@@ -12,6 +12,7 @@
 #define SB 250
 #define SE 240
 #define NAWS 31
+#define TERM 24
 #define NEW_ENVIRON 39
 
 static void expect_buf(const ByteBuf *buf, const unsigned char *expected, const size_t n)
@@ -196,6 +197,98 @@ int main(void)
 
     feed_literal(&t, "plain");
     expect_buf(&t.text, (const unsigned char *)"plain", 5);
+
+    /* Option 0 (TRANSMIT-BINARY) is a valid subnegotiation option. Its first
+     * payload byte must not be mistaken for the option code. */
+    {
+        static const unsigned char sub_binary[] = {IAC, SB, 0, 'x'};
+        static const unsigned char end_sub[] = {IAC, SE};
+        telnet_feed(&t, sub_binary, sizeof(sub_binary));
+        assert(t.subopt == 0);
+        assert(t.sub.len == 1);
+        assert(t.sub.data[0] == 'x');
+        telnet_feed(&t, end_sub, sizeof(end_sub));
+        assert(t.subopt == -1);
+        assert(t.sub.len == 0);
+    }
+
+    /* A NAWS dimension byte of 0xff must be doubled inside the subnegotiation. */
+    {
+        static const unsigned char expect_escaped_naws[] = {
+            IAC, SB, NAWS, 0, IAC, IAC, 0, 0, IAC, SE
+        };
+        buf_clear(&t.out);
+        telnet_send_naws(&t, 255, 0);
+        expect_buf(&t.out, expect_escaped_naws, sizeof(expect_escaped_naws));
+        buf_clear(&t.out);
+    }
+
+    /* NEW-ENVIRON must answer only the variables the server requested. */
+    {
+        static const unsigned char send_lang_only[] = {
+            IAC, SB, NEW_ENVIRON, 1, 0, 'L', 'A', 'N', 'G', IAC, SE
+        };
+        static const unsigned char expect_lang_only[] = {
+            IAC, SB, NEW_ENVIRON, 0,
+            1, 'L', 'A', 'N', 'G', 2, 'C', '.', 'U', 'T', 'F', '-', '8',
+            IAC, SE
+        };
+
+        telnet_set_user(&t, "alice");
+        telnet_feed(&t, send_lang_only, sizeof(send_lang_only));
+        assert(t.newenv_requested == 1);
+        assert(t.newenv_user_requested == 0);
+        assert(t.newenv_lang_requested == 1);
+        telnet_send_newenv(&t);
+        expect_buf(&t.out, expect_lang_only, sizeof(expect_lang_only));
+        buf_clear(&t.out);
+    }
+    {
+        static const unsigned char send_user_only[] = {
+            IAC, SB, NEW_ENVIRON, 1, 0, 'U', 'S', 'E', 'R', IAC, SE
+        };
+        static const unsigned char expect_user_only[] = {
+            IAC, SB, NEW_ENVIRON, 0,
+            1, 'U', 'S', 'E', 'R', 2, 'a', 'l', 'i', 'c', 'e',
+            IAC, SE
+        };
+
+        telnet_feed(&t, send_user_only, sizeof(send_user_only));
+        assert(t.newenv_user_requested == 1);
+        assert(t.newenv_lang_requested == 0);
+        telnet_send_newenv(&t);
+        expect_buf(&t.out, expect_user_only, sizeof(expect_user_only));
+        buf_clear(&t.out);
+    }
+    {
+        static const unsigned char send_unknown[] = {
+            IAC, SB, NEW_ENVIRON, 1, 0, 'N', 'O', 'P', 'E', IAC, SE
+        };
+        static const unsigned char expect_empty[] = {
+            IAC, SB, NEW_ENVIRON, 0, IAC, SE
+        };
+
+        telnet_feed(&t, send_unknown, sizeof(send_unknown));
+        assert(t.newenv_user_requested == 0);
+        assert(t.newenv_lang_requested == 0);
+        telnet_send_newenv(&t);
+        expect_buf(&t.out, expect_empty, sizeof(expect_empty));
+        buf_clear(&t.out);
+    }
+
+    /* A TERM string containing 0xff must also be IAC-escaped. */
+    {
+        static const unsigned char expect_term_escaped[] = {
+            IAC, SB, TERM, 0, IAC, IAC, 'x', IAC, SE
+        };
+
+        t.term[0] = (char) 0xff;
+        t.term[1] = 'x';
+        t.term[2] = '\0';
+        telnet_send_term(&t);
+        expect_buf(&t.out, expect_term_escaped, sizeof(expect_term_escaped));
+        buf_clear(&t.out);
+    }
 
     telnet_free(&t);
     puts("telnet protocol tests passed");

@@ -147,6 +147,13 @@ int port_wait(PortTerminal *term, NetSocket sock, int timeout_ms,
     *sock_ready = 0;
     *resized = port_size_changed(term);
 
+    /* FD_SET writes into a fixed-size bitmask; a descriptor at or above
+     * FD_SETSIZE would overflow it. */
+    if (sock < 0 || sock >= FD_SETSIZE) {
+        errno = EINVAL;
+        return -1;
+    }
+
     FD_ZERO(&readfds);
     FD_SET(STDIN_FILENO, &readfds);
     FD_SET(sock, &readfds);

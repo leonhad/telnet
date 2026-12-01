@@ -15,6 +15,10 @@ TlsContext *tls_connect(NetSocket sock, const char *host, int verify, char *errb
 /* Plaintext bytes already decrypted and buffered locally. */
 size_t tls_pending(const TlsContext *ctx);
 
+/* Non-zero when a decryption error was recorded while polling for data, so a
+ * caller that relies on tls_pending() can surface it instead of spinning. */
+int tls_failed(const TlsContext *ctx);
+
 /* I/O through the TLS layer. Returns >0 bytes transferred, 0 on clean close,
  * NET_WOULD_BLOCK when no data is available yet, or -1 on error. */
 int tls_send(TlsContext *ctx, const void *buf, size_t len);

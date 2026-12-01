@@ -61,6 +61,77 @@ static int ieq(const char *a, const char *b) {
     return *a == '\0' && *b == '\0';
 }
 
+#ifndef _WIN32
+/* Wait until sock is readable/writable, or the timeout expires. Returns 0 when
+ * ready, -1 on timeout, error or an fd select cannot represent. */
+static int wait_fd(const NetSocket sock, const int for_write, const int timeout_ms) {
+    for (;;) {
+        fd_set fds;
+        struct timeval tv;
+        struct timeval *tvp = NULL;
+        int n;
+
+        if (sock < 0 || sock >= FD_SETSIZE) {
+            errno = EINVAL;
+            return -1;
+        }
+        FD_ZERO(&fds);
+        FD_SET(sock, &fds);
+        if (timeout_ms >= 0) {
+            tv.tv_sec = timeout_ms / 1000;
+            tv.tv_usec = (timeout_ms % 1000) * 1000;
+            tvp = &tv;
+        }
+        n = select(sock + 1, for_write ? NULL : &fds,
+                   for_write ? &fds : NULL, NULL, tvp);
+        if (n < 0 && errno == EINTR) {
+            continue;
+        }
+        if (n == 0) {
+            errno = ETIMEDOUT;
+        }
+        return n > 0 ? 0 : -1;
+    }
+}
+#endif
+
+/* Connect with a bounded wait. Windows keeps the socket blocking (its TLS
+ * handshake and WSAEventSelect paths depend on that); POSIX sockets stay
+ * non-blocking so every later send/recv is covered by select deadlines. */
+static int connect_with_timeout(const NetSocket sock, const struct sockaddr *addr,
+                                const socklen_t addrlen, const int timeout_ms) {
+#ifdef _WIN32
+    (void) timeout_ms;
+    (void) net_set_blocking(sock, 1);
+    return connect(sock, addr, (int) addrlen);
+#else
+    int error = 0;
+    socklen_t error_len = sizeof(error);
+
+    if (net_set_blocking(sock, 0) != 0) {
+        return -1;
+    }
+    if (connect(sock, addr, addrlen) == 0) {
+        return 0;
+    }
+    if (errno != EINPROGRESS) {
+        return -1;
+    }
+    if (wait_fd(sock, 1, timeout_ms) != 0) {
+        errno = ETIMEDOUT;
+        return -1;
+    }
+    if (getsockopt(sock, SOL_SOCKET, SO_ERROR, &error, &error_len) != 0) {
+        return -1;
+    }
+    if (error != 0) {
+        errno = error;
+        return -1;
+    }
+    return 0;
+#endif
+}
+
 static NetSocket connect_to(const char *host, const char *port, const int family) {
     struct addrinfo hints;
     struct addrinfo *result;
@@ -99,8 +170,8 @@ static NetSocket connect_to(const char *host, const char *port, const int family
                 continue;
             }
 
-            (void) net_set_blocking(sock, 1);
-            if (connect(sock, rp->ai_addr, (int) rp->ai_addrlen) == 0) {
+            if (connect_with_timeout(sock, rp->ai_addr,
+                                     (socklen_t) rp->ai_addrlen, 10000) == 0) {
                 /* Telnet sends many tiny writes; avoid Nagle/delayed-ACK
                  * stalls during negotiation and keystrokes. */
                 (void) setsockopt(sock, IPPROTO_TCP, TCP_NODELAY,
@@ -132,7 +203,8 @@ static int would_block(void) {
 }
 
 /* Windows sockets stay non-blocking after WSAEventSelect, so sends must be
- * prepared for WSAEWOULDBLOCK. POSIX sockets remain blocking. */
+ * prepared for WSAEWOULDBLOCK. POSIX sockets are non-blocking too; both wait a
+ * bounded time so a peer that stops reading cannot hang the client. */
 static int wait_writable(const NetSocket sock) {
 #ifdef _WIN32
     fd_set write_fds;
@@ -144,8 +216,7 @@ static int wait_writable(const NetSocket sock) {
     tv.tv_usec = 200000;
     return select(0, NULL, &write_fds, NULL, &tv) > 0 ? 0 : -1;
 #else
-    (void) sock;
-    return 0;
+    return wait_fd(sock, 1, 200);
 #endif
 }
 
@@ -245,23 +316,45 @@ typedef struct {
     unsigned char seq[4];
     size_t len;
     size_t expected;
-    unsigned char widths[ECHO_WIDTH_MAX];
+    unsigned char widths[ECHO_WIDTH_MAX]; /* ring of recent column widths */
     size_t width_count;
+    size_t width_pos;
 } EchoState;
 
 static void echo_init(EchoState *e) {
     memset(e, 0, sizeof(*e));
 }
 
+/* Remember the column width of one echoed codepoint. The ring keeps the most
+ * recent ECHO_WIDTH_MAX widths correct even on very long input lines. */
+static void echo_record_width(EchoState *e, const int width) {
+    if (width <= 0) {
+        return;
+    }
+    e->widths[e->width_pos] = (unsigned char) width;
+    e->width_pos = (e->width_pos + 1) % ECHO_WIDTH_MAX;
+    if (e->width_count < ECHO_WIDTH_MAX) {
+        ++e->width_count;
+    }
+}
+
+static size_t echo_pop_width(EchoState *e) {
+    size_t width = 1;
+
+    if (e->width_count > 0) {
+        e->width_pos = (e->width_pos + ECHO_WIDTH_MAX - 1) % ECHO_WIDTH_MAX;
+        width = e->widths[e->width_pos];
+        --e->width_count;
+    }
+    return width;
+}
+
 static void echo_erase(PortTerminal *term, EchoState *e, int *last_cr) {
     static const unsigned char backspace[] = {'\b'};
     static const unsigned char space[] = {' '};
-    size_t width = 1;
+    size_t width = echo_pop_width(e);
     size_t i;
 
-    if (e->width_count > 0) {
-        width = e->widths[--e->width_count];
-    }
     for (i = 0; i < width; ++i) {
         port_write_utf8(term, backspace, 1);
     }
@@ -292,9 +385,7 @@ static int echo_feed(PortTerminal *term, EchoState *e, const unsigned char c, in
         e->expected = 0;
         if (width >= 0) {
             port_write_utf8(term, e->seq, n);
-            if (width > 0 && e->width_count < ECHO_WIDTH_MAX) {
-                e->widths[e->width_count++] = (unsigned char) width;
-            }
+            echo_record_width(e, width);
             *last_cr = 0;
             port_flush_utf8(term);
         }
@@ -307,6 +398,7 @@ static int echo_feed(PortTerminal *term, EchoState *e, const unsigned char c, in
         }
         *last_cr = c == '\r' ? 1 : 0;
         e->width_count = 0;
+        e->width_pos = 0;
         port_flush_utf8(term);
         return 0;
     }
@@ -324,9 +416,7 @@ static int echo_feed(PortTerminal *term, EchoState *e, const unsigned char c, in
         e->expected = 0;
         if (width >= 0) {
             port_write_utf8(term, &c, 1);
-            if (width > 0 && e->width_count < ECHO_WIDTH_MAX) {
-                e->widths[e->width_count++] = (unsigned char) width;
-            }
+            echo_record_width(e, width);
             *last_cr = 0;
             port_flush_utf8(term);
         }
@@ -429,6 +519,11 @@ static CommandResult command_mode(PortTerminal *term, const NetSocket sock, TlsC
             int resized = 0;
 
             const size_t pending = tls_pending(tls);
+            if (tls_failed(tls)) {
+                fprintf(stderr, "telnet: receive failed: %s\r\n", tls_error(tls));
+                result = CMD_QUIT;
+                break;
+            }
             if (port_wait(term, sock, pending > 0 ? 0 : 100,
                           &stdin_ready, &sock_ready, &resized) != 0) {
                 result = CMD_QUIT;
@@ -647,7 +742,15 @@ int main(int argc, char **argv) {
         memset(&sa, 0, sizeof(sa));
         sa.sa_handler = on_signal;
         sigemptyset(&sa.sa_mask);
+        /* Restore the terminal on externally delivered signals too. Keyboard
+         * Ctrl-C is data in raw mode, so these only arrive from outside. */
         sigaction(SIGTERM, &sa, NULL);
+        sigaction(SIGINT, &sa, NULL);
+        sigaction(SIGQUIT, &sa, NULL);
+        sigaction(SIGHUP, &sa, NULL);
+        /* A peer that resets the connection must not kill the client before
+         * the terminal modes are restored. */
+        signal(SIGPIPE, SIG_IGN);
     }
 #endif
 
@@ -705,6 +808,10 @@ int main(int argc, char **argv) {
         size_t tls_ready;
 
         tls_ready = tls_pending(tls);
+        if (tls_failed(tls)) {
+            fprintf(stderr, "telnet: receive failed: %s\r\n", tls_error(tls));
+            break;
+        }
         if (port_wait(terminal, sock, tls_ready > 0 ? 0 : 200,
                       &stdin_ready, &sock_ready, &resized) != 0) {
             if (!g_stop) {

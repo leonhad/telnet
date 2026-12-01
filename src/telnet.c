@@ -45,6 +45,17 @@ static void literal(Telnet *t, const char *s) {
     (void) buf_append(&t->out, s, strlen(s));
 }
 
+/* Append data inside a subnegotiation, doubling IAC so a literal 0xff is not
+ * mistaken for the start of a Telnet command (RFC 854/1073/1572). */
+static void append_escaped(Telnet *t, const unsigned char *data, const size_t len) {
+    for (size_t i = 0; i < len; ++i) {
+        if (data[i] == IAC) {
+            (void) buf_putc(&t->out, IAC);
+        }
+        (void) buf_putc(&t->out, data[i]);
+    }
+}
+
 static void handle_will(Telnet *t, const unsigned char opt) {
     switch (opt) {
         case TEL_OPT_ECHO:
@@ -109,18 +120,83 @@ static void handle_dont(const Telnet *t, const unsigned char opt) {
 
 static void begin_subnegotiation(Telnet *t) {
     buf_clear(&t->sub);
-    t->subopt = 0;
+    t->subopt = -1;
     t->state = STATE_SUB;
 }
 
 static int append_subnegotiation_byte(Telnet *t, const unsigned char c) {
     if (t->sub.len >= TELNET_MAX_SUBNEGOTIATION || buf_putc(&t->sub, c) != 0) {
         buf_free(&t->sub);
-        t->subopt = 0;
+        t->subopt = -1;
         t->state = STATE_SUB_DISCARD;
         return -1;
     }
     return 0;
+}
+
+/* Compare a NEW-ENVIRON variable name (between start and end) with name,
+ * undoing ESC quoting (RFC 1572). */
+static int newenv_name_is(const Telnet *t, size_t start, const size_t end,
+                          const char *name) {
+    size_t n = 0;
+
+    for (size_t i = start; i < end; ++i) {
+        unsigned char c = t->sub.data[i];
+        if (c == 2 /* ESC */ && i + 1 < end) {
+            c = t->sub.data[++i];
+        }
+        if (name[n] == '\0' || c != (unsigned char) name[n]) {
+            return 0;
+        }
+        ++n;
+    }
+    return name[n] == '\0';
+}
+
+/* Record which variables a NEW-ENVIRON SEND request actually asked for. A
+ * SEND with no variable names asks for everything. */
+static void parse_newenv_request(Telnet *t) {
+    size_t i = 1;
+    int all = 1;
+
+    t->newenv_user_requested = 0;
+    t->newenv_lang_requested = 0;
+
+    while (i < t->sub.len) {
+        const unsigned char kind = t->sub.data[i++];
+
+        if (kind != 0 /* VAR */ && kind != 3 /* USERVAR */) {
+            continue;
+        }
+        all = 0;
+        const size_t start = i;
+        while (i < t->sub.len && t->sub.data[i] != 0 &&
+               t->sub.data[i] != 3) {
+            if (t->sub.data[i] == 2 /* ESC */ && i + 1 < t->sub.len) {
+                ++i;
+            }
+            ++i;
+        }
+        const size_t end = i;
+
+        if (end == start) {
+            /* No name after VAR/USERVAR: send every variable we have. */
+            t->newenv_user_requested = 1;
+            t->newenv_lang_requested = 1;
+            break;
+        }
+        if (newenv_name_is(t, start, end, "USER")) {
+            t->newenv_user_requested = 1;
+        }
+        if (newenv_name_is(t, start, end, "LANG")) {
+            t->newenv_lang_requested = 1;
+        }
+    }
+
+    if (all) {
+        t->newenv_user_requested = 1;
+        t->newenv_lang_requested = 1;
+    }
 }
 
 static void finish_subnegotiation(Telnet *t) {
@@ -131,9 +207,10 @@ static void finish_subnegotiation(Telnet *t) {
     } else if (t->subopt == TEL_OPT_NEW_ENVIRON && t->sub.len > 0 &&
                t->sub.data[0] == 1 /* SEND */) {
         t->newenv_requested = 1;
+        parse_newenv_request(t);
     }
     buf_clear(&t->sub);
-    t->subopt = 0;
+    t->subopt = -1;
     t->state = STATE_DATA;
 }
 
@@ -151,7 +228,7 @@ static void handle_command(Telnet *t, const unsigned char c) {
             break;
         case SB: next_state = STATE_SUB;
             buf_clear(&t->sub);
-            t->subopt = 0;
+            t->subopt = -1;
             break;
         case IAC:
             (void) buf_putc(&t->text, IAC);
@@ -180,6 +257,7 @@ static void handle_command(Telnet *t, const unsigned char c) {
 void telnet_init(Telnet *t, const char *term, const int echo_mode) {
     memset(t, 0, sizeof(*t));
     t->state = STATE_DATA;
+    t->subopt = -1;
     t->echo_mode = echo_mode;
     t->local_echo = echo_mode != TELNET_ECHO_OFF;
     t->remote_echo = 0;
@@ -255,7 +333,7 @@ void telnet_feed(Telnet *t, const unsigned char *data, const size_t len) {
             case STATE_SUB:
                 if (c == IAC) {
                     t->state = STATE_SUB_IAC;
-                } else if (t->subopt == 0) {
+                } else if (t->subopt < 0) {
                     t->subopt = c;
                 } else {
                     (void) append_subnegotiation_byte(t, c);
@@ -272,7 +350,7 @@ void telnet_feed(Telnet *t, const unsigned char *data, const size_t len) {
                 } else {
                     /* Malformed subnegotiation: resynchronize. */
                     buf_clear(&t->sub);
-                    t->subopt = 0;
+                    t->subopt = -1;
                     if (c == SB) {
                         begin_subnegotiation(t);
                     } else {
@@ -321,7 +399,7 @@ void telnet_send_naws(Telnet *t, int cols, int rows) {
     (void) buf_putc(&t->out, IAC);
     (void) buf_putc(&t->out, SB);
     (void) buf_putc(&t->out, TEL_OPT_NAWS);
-    (void) buf_append(&t->out, size, sizeof(size));
+    append_escaped(t, size, sizeof(size));
     (void) buf_putc(&t->out, IAC);
     (void) buf_putc(&t->out, SE);
 }
@@ -331,22 +409,16 @@ void telnet_send_term(Telnet *t) {
     (void) buf_putc(&t->out, SB);
     (void) buf_putc(&t->out, TEL_OPT_TERM);
     (void) buf_putc(&t->out, 0); /* IS */
-    (void) buf_append(&t->out, t->term, strlen(t->term));
+    append_escaped(t, (const unsigned char *) t->term, strlen(t->term));
     (void) buf_putc(&t->out, IAC);
     (void) buf_putc(&t->out, SE);
 }
 
 static void append_env(Telnet *t, const char *name, const char *value) {
     (void) buf_putc(&t->out, 1); /* VAR */
-    (void) buf_append(&t->out, name, strlen(name));
+    append_escaped(t, (const unsigned char *) name, strlen(name));
     (void) buf_putc(&t->out, 2); /* VALUE */
-    for (size_t i = 0; value[i] != '\0'; ++i) {
-        const unsigned char c = (unsigned char) value[i];
-        if (c == IAC) {
-            (void) buf_putc(&t->out, IAC);
-        }
-        (void) buf_putc(&t->out, c);
-    }
+    append_escaped(t, (const unsigned char *) value, strlen(value));
 }
 
 void telnet_send_newenv(Telnet *t) {
@@ -358,10 +430,12 @@ void telnet_send_newenv(Telnet *t) {
     (void) buf_putc(&t->out, SB);
     (void) buf_putc(&t->out, TEL_OPT_NEW_ENVIRON);
     (void) buf_putc(&t->out, 0); /* IS */
-    if (t->user[0] != '\0') {
+    if (t->newenv_user_requested && t->user[0] != '\0') {
         append_env(t, user, t->user);
     }
-    append_env(t, lang, utf8);
+    if (t->newenv_lang_requested) {
+        append_env(t, lang, utf8);
+    }
     (void) buf_putc(&t->out, IAC);
     (void) buf_putc(&t->out, SE);
 }

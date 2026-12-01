@@ -32,7 +32,7 @@ typedef struct {
     ByteBuf sub; /* subnegotiation payload being collected */
 
     int state;
-    unsigned char subopt;
+    int subopt; /* -1 until the subnegotiation option byte is seen */
 
     int echo_mode;
     int local_echo;
@@ -41,6 +41,8 @@ typedef struct {
     int naws_requested;
     int term_requested;
     int newenv_requested;
+    int newenv_user_requested;
+    int newenv_lang_requested;
 
     char term[64];
     char user[128];

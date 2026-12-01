@@ -6,6 +6,7 @@
 
 #include <limits.h>
 #include <stdarg.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -25,6 +26,7 @@ struct TlsContext {
     int cred_valid;
     int ctxt_valid;
     int closed;
+    int error_pending;
 
     unsigned char *raw;
     size_t raw_len;
@@ -113,44 +115,43 @@ static int raw_send_all(const NetSocket sock, const void *data, size_t len) {
     return 0;
 }
 
-static int ensure_raw(TlsContext *ctx, const size_t extra) {
-    const size_t need = ctx->raw_len + extra;
+static int grow_buffer(unsigned char **buf, size_t *cap, const size_t need,
+                       TlsContext *ctx) {
+    size_t new_cap = *cap ? *cap : RAW_CHUNK;
 
-    if (need <= ctx->raw_cap) {
-        return 0;
+    if (need > *cap) {
+        while (new_cap < need) {
+            if (new_cap > SIZE_MAX / 2) {
+                new_cap = need;
+                break;
+            }
+            new_cap *= 2;
+        }
+        unsigned char *p = realloc(*buf, new_cap);
+        if (p == NULL) {
+            set_ctx_error(ctx, "out of memory");
+            return -1;
+        }
+        *buf = p;
+        *cap = new_cap;
     }
-    size_t cap = ctx->raw_cap ? ctx->raw_cap : RAW_CHUNK;
-    while (cap < need) {
-        cap *= 2;
-    }
-    unsigned char *p = realloc(ctx->raw, cap);
-    if (p == NULL) {
-        set_ctx_error(ctx, "out of memory");
-        return -1;
-    }
-    ctx->raw = p;
-    ctx->raw_cap = cap;
     return 0;
 }
 
-static int ensure_plain(TlsContext *ctx, const size_t extra) {
-    const size_t need = ctx->plain_len + extra;
-
-    if (need <= ctx->plain_cap) {
-        return 0;
-    }
-    size_t cap = ctx->plain_cap ? ctx->plain_cap : RAW_CHUNK;
-    while (cap < need) {
-        cap *= 2;
-    }
-    unsigned char *p = realloc(ctx->plain, cap);
-    if (p == NULL) {
-        set_ctx_error(ctx, "out of memory");
+static int ensure_raw(TlsContext *ctx, const size_t extra) {
+    if (extra > SIZE_MAX - ctx->raw_len) {
+        set_ctx_error(ctx, "TLS buffer size overflow");
         return -1;
     }
-    ctx->plain = p;
-    ctx->plain_cap = cap;
-    return 0;
+    return grow_buffer(&ctx->raw, &ctx->raw_cap, ctx->raw_len + extra, ctx);
+}
+
+static int ensure_plain(TlsContext *ctx, const size_t extra) {
+    if (extra > SIZE_MAX - ctx->plain_len) {
+        set_ctx_error(ctx, "TLS buffer size overflow");
+        return -1;
+    }
+    return grow_buffer(&ctx->plain, &ctx->plain_cap, ctx->plain_len + extra, ctx);
 }
 
 static int decrypt_available(TlsContext *ctx) {
@@ -168,6 +169,7 @@ static int decrypt_available(TlsContext *ctx) {
         const SecBuffer *extra = NULL;
 
         if (ensure_plain(ctx, ctx->sizes.cbMaximumMessage) != 0) {
+            ctx->error_pending = 1;
             return -1;
         }
         memset(bufs, 0, sizeof(bufs));
@@ -188,10 +190,12 @@ static int decrypt_available(TlsContext *ctx) {
         }
         if (status == SEC_I_RENEGOTIATE) {
             set_ctx_error(ctx, "TLS renegotiation is not supported");
+            ctx->error_pending = 1;
             return -1;
         }
         if (status != SEC_E_OK) {
             sspi_error(status, ctx->last_error, sizeof(ctx->last_error));
+            ctx->error_pending = 1;
             return -1;
         }
 
@@ -246,18 +250,42 @@ TlsContext *tls_connect(const NetSocket sock, const char *host, const int verify
     }
     ctx->net_sock = sock;
 
+    /* The handshake uses blocking recv; bound it so a server that accepts TCP
+     * but never completes TLS cannot hang the client indefinitely. Later the
+     * socket is switched to non-blocking for WSAEventSelect, so this timeout
+     * only applies while the handshake runs. */
+    {
+        const DWORD handshake_timeout = 30000;
+        (void) setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO,
+                          (const char *) &handshake_timeout,
+                          (int) sizeof(handshake_timeout));
+    }
+
     memset(&creds, 0, sizeof(creds));
     creds.dwVersion = SCHANNEL_CRED_VERSION;
     /* This client has no client-certificate configuration, so never let
      * Schannel pick an arbitrary certificate from the user's store. */
-    creds.dwFlags = SCH_CRED_NO_DEFAULT_CREDS;
+    creds.dwFlags = SCH_CRED_NO_DEFAULT_CREDS | SCH_USE_STRONG_CRYPTO;
+    /* Require at least TLS 1.2, matching the OpenSSL backend. Offer TLS 1.3
+     * when the OS supports it; some systems reject that bit in the legacy
+     * credential structure, so fall back to TLS 1.2 only. */
+    creds.grbitEnabledProtocols = SP_PROT_TLS1_2_CLIENT | SP_PROT_TLS1_3_CLIENT;
     if (!verify) {
         creds.dwFlags |= SCH_CRED_MANUAL_CRED_VALIDATION |
                 SCH_CRED_NO_SERVERNAME_CHECK;
+    } else {
+        creds.dwFlags |= SCH_CRED_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT;
     }
     SECURITY_STATUS status = AcquireCredentialsHandleA(NULL, UNISP_NAME_A, SECPKG_CRED_OUTBOUND,
                                                        NULL, &creds, NULL, NULL, &ctx->cred,
                                                        &expiry);
+    if (status != SEC_E_OK &&
+        creds.grbitEnabledProtocols != SP_PROT_TLS1_2_CLIENT) {
+        creds.grbitEnabledProtocols = SP_PROT_TLS1_2_CLIENT;
+        status = AcquireCredentialsHandleA(NULL, UNISP_NAME_A, SECPKG_CRED_OUTBOUND,
+                                           NULL, &creds, NULL, NULL, &ctx->cred,
+                                           &expiry);
+    }
     if (status != SEC_E_OK) {
         sspi_error(status, errbuf, errlen);
         tls_free(ctx);
@@ -331,6 +359,28 @@ TlsContext *tls_connect(const NetSocket sock, const char *host, const int verify
             FreeContextBuffer(out_bufs[0].pvBuffer);
         }
 
+        if (status == SEC_E_INCOMPLETE_MESSAGE) {
+            /* The handshake message spans multiple TCP reads (common for
+             * certificate chains). Keep the bytes already buffered and read
+             * the rest instead of treating it as a fatal error. */
+            if (ensure_raw(ctx, RAW_CHUNK) != 0) {
+                set_error(errbuf, errlen, "out of memory");
+                tls_free(ctx);
+                return NULL;
+            }
+            const int n = recv(sock, (char *) ctx->raw + ctx->raw_len,
+                               (int) (ctx->raw_cap - ctx->raw_len), 0);
+            if (n <= 0) {
+                set_error(errbuf, errlen,
+                          n == 0 ? "server closed during TLS handshake"
+                                 : "TLS handshake read failed");
+                tls_free(ctx);
+                return NULL;
+            }
+            ctx->raw_len += (size_t) n;
+            continue;
+        }
+
         if (ctx->raw_len > 0 && in_bufs[1].BufferType == SECBUFFER_EXTRA &&
             in_bufs[1].cbBuffer > 0) {
             memmove(ctx->raw, in_bufs[1].pvBuffer, in_bufs[1].cbBuffer);
@@ -376,8 +426,15 @@ TlsContext *tls_connect(const NetSocket sock, const char *host, const int verify
         return NULL;
     }
 
-    ctx->frame_cap = ctx->sizes.cbHeader + ctx->sizes.cbMaximumMessage +
-                     ctx->sizes.cbTrailer;
+    const ULONGLONG frame_cap = (ULONGLONG) ctx->sizes.cbHeader +
+                                (ULONGLONG) ctx->sizes.cbMaximumMessage +
+                                (ULONGLONG) ctx->sizes.cbTrailer;
+    if (frame_cap == 0 || frame_cap > (ULONGLONG) SIZE_MAX) {
+        set_error(errbuf, errlen, "invalid TLS stream sizes");
+        tls_free(ctx);
+        return NULL;
+    }
+    ctx->frame_cap = (size_t) frame_cap;
     ctx->frame = (unsigned char *) malloc(ctx->frame_cap);
     if (ctx->frame == NULL) {
         set_error(errbuf, errlen, "out of memory");
@@ -390,13 +447,17 @@ TlsContext *tls_connect(const NetSocket sock, const char *host, const int verify
 size_t tls_pending(const TlsContext *ctx) {
     TlsContext *mutable_ctx = (TlsContext *) ctx;
 
-    if (ctx == NULL || ctx->closed) {
+    if (ctx == NULL || ctx->closed || ctx->error_pending) {
         return 0;
     }
     if (ctx->raw_len > 0 && decrypt_available(mutable_ctx) != 0) {
         return 0;
     }
     return ctx->plain_len - ctx->plain_off;
+}
+
+int tls_failed(const TlsContext *ctx) {
+    return ctx != NULL && ctx->error_pending;
 }
 
 int tls_send(TlsContext *ctx, const void *buf, const size_t len) {
@@ -446,7 +507,13 @@ int tls_send(TlsContext *ctx, const void *buf, const size_t len) {
 }
 
 int tls_recv(TlsContext *ctx, void *buf, const size_t len) {
-    if (ctx == NULL || ctx->closed) {
+    if (ctx == NULL) {
+        return 0;
+    }
+    if (ctx->error_pending) {
+        return -1;
+    }
+    if (ctx->closed) {
         return 0;
     }
     if (decrypt_available(ctx) != 0) {
@@ -465,9 +532,18 @@ int tls_recv(TlsContext *ctx, void *buf, const size_t len) {
             }
             net_format_error(net_last_error(), ctx->last_error,
                              sizeof(ctx->last_error));
+            ctx->error_pending = 1;
             return -1;
         }
         if (n == 0) {
+            /* Bytes still buffered at EOF are a truncated TLS stream, not a
+             * clean close. Reporting the error also avoids a select() spin on
+             * the already-closed socket. */
+            if (ctx->raw_len > 0) {
+                set_ctx_error(ctx, "TLS stream truncated");
+                ctx->error_pending = 1;
+                return -1;
+            }
             return 0;
         }
         ctx->raw_len += (size_t) n;
@@ -480,7 +556,9 @@ int tls_recv(TlsContext *ctx, void *buf, const size_t len) {
         avail = ctx->plain_len - ctx->plain_off;
     }
     if (avail == 0) {
-        return 0;
+        /* Only part of a record has arrived; keep waiting for the rest
+         * instead of reporting a clean connection close. */
+        return NET_WOULD_BLOCK;
     }
     if (avail > len) {
         avail = len;

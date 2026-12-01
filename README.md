@@ -49,7 +49,7 @@ telnet --tls secure.example.com          # TLS on port 992
 telnet --tls --insecure 192.0.2.1 992    # skip certificate checks
 ```
 
-`--tls` negotiates TLS immediately after the TCP connection, then runs the same Telnet session over the encrypted channel. Certificate chain and host name are verified by default; `--insecure` disables both checks and should only be used with servers you trust. An explicit port always overrides the TLS default.
+`--tls` negotiates TLS immediately after the TCP connection, then runs the same Telnet session over the encrypted channel. Certificate chain and host name are verified by default, and TLS 1.2 or newer is required; `--insecure` disables certificate checks and should only be used with servers you trust. An explicit port always overrides the TLS default.
 
 ## UTF-8
 

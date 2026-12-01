@@ -4,10 +4,12 @@
 #include <openssl/ssl.h>
 #include <openssl/x509_vfy.h>
 
+#include <errno.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/select.h>
 
 struct TlsContext {
     NetSocket net_sock;
@@ -42,6 +44,41 @@ static void openssl_error(char *buf, size_t len, const char *prefix)
     set_error(buf, len, "%s: %s", prefix, detail);
 }
 
+/* Wait for a non-blocking TLS socket. Returns 0 when ready, -1 on timeout or
+ * error. */
+static int ssl_wait(SSL *ssl, const int for_write, const int timeout_ms)
+{
+    const int fd = SSL_get_fd(ssl);
+
+    if (fd < 0 || fd >= FD_SETSIZE) {
+        errno = EINVAL;
+        return -1;
+    }
+    for (;;) {
+        fd_set fds;
+        struct timeval tv;
+        struct timeval *tvp = NULL;
+        int n;
+
+        FD_ZERO(&fds);
+        FD_SET(fd, &fds);
+        if (timeout_ms >= 0) {
+            tv.tv_sec = timeout_ms / 1000;
+            tv.tv_usec = (timeout_ms % 1000) * 1000;
+            tvp = &tv;
+        }
+        n = select(fd + 1, for_write ? NULL : &fds,
+                   for_write ? &fds : NULL, NULL, tvp);
+        if (n < 0 && errno == EINTR) {
+            continue;
+        }
+        if (n == 0) {
+            errno = ETIMEDOUT;
+        }
+        return n > 0 ? 0 : -1;
+    }
+}
+
 TlsContext *tls_connect(NetSocket sock, const char *host, int verify,
                         char *errbuf, size_t errlen)
 {
@@ -64,7 +101,14 @@ TlsContext *tls_connect(NetSocket sock, const char *host, int verify,
         return NULL;
     }
 #if OPENSSL_VERSION_NUMBER >= 0x10100000L
-    (void)SSL_CTX_set_min_proto_version(ctx->ssl_ctx, TLS1_2_VERSION);
+    if (SSL_CTX_set_min_proto_version(ctx->ssl_ctx, TLS1_2_VERSION) != 1) {
+        openssl_error(errbuf, errlen, "cannot require TLS 1.2");
+        tls_free(ctx);
+        return NULL;
+    }
+#endif
+#ifdef SSL_OP_NO_RENEGOTIATION
+    (void)SSL_CTX_set_options(ctx->ssl_ctx, SSL_OP_NO_RENEGOTIATION);
 #endif
 
     if (verify) {
@@ -89,6 +133,8 @@ TlsContext *tls_connect(NetSocket sock, const char *host, int verify,
         tls_free(ctx);
         return NULL;
     }
+    SSL_set_mode(ctx->ssl, SSL_MODE_ENABLE_PARTIAL_WRITE |
+                            SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER);
 
     (void)SSL_set_tlsext_host_name(ctx->ssl, host);
 #if OPENSSL_VERSION_NUMBER >= 0x10100000L
@@ -108,22 +154,33 @@ TlsContext *tls_connect(NetSocket sock, const char *host, int verify,
     }
 #endif
 
-    result = SSL_connect(ctx->ssl);
-    if (result != 1) {
-        if (verify) {
-            long vr = SSL_get_verify_result(ctx->ssl);
-            if (vr != X509_V_OK) {
-                set_error(errbuf, errlen, "certificate verification failed: %s",
-                          X509_verify_cert_error_string(vr));
-                tls_free(ctx);
-                return NULL;
+    for (;;) {
+        result = SSL_connect(ctx->ssl);
+        if (result == 1) {
+            return ctx;
+        }
+        {
+            const int err = SSL_get_error(ctx->ssl, (int) result);
+            if ((err == SSL_ERROR_WANT_READ || err == SSL_ERROR_WANT_WRITE) &&
+                ssl_wait(ctx->ssl, err == SSL_ERROR_WANT_WRITE, 30000) == 0) {
+                continue;
             }
         }
-        openssl_error(errbuf, errlen, "TLS handshake failed");
-        tls_free(ctx);
-        return NULL;
+        break;
     }
-    return ctx;
+
+    if (verify) {
+        long vr = SSL_get_verify_result(ctx->ssl);
+        if (vr != X509_V_OK) {
+            set_error(errbuf, errlen, "certificate verification failed: %s",
+                      X509_verify_cert_error_string(vr));
+            tls_free(ctx);
+            return NULL;
+        }
+    }
+    openssl_error(errbuf, errlen, "TLS handshake failed");
+    tls_free(ctx);
+    return NULL;
 }
 
 size_t tls_pending(const TlsContext *ctx)
@@ -145,12 +202,23 @@ int tls_send(TlsContext *ctx, const void *buf, size_t len)
     while (sent < len) {
         int n = SSL_write(ctx->ssl, data + sent, (int)(len - sent));
         if (n <= 0) {
+            const int err = SSL_get_error(ctx->ssl, n);
+            if ((err == SSL_ERROR_WANT_READ || err == SSL_ERROR_WANT_WRITE) &&
+                ssl_wait(ctx->ssl, err == SSL_ERROR_WANT_WRITE, 200) == 0) {
+                continue;
+            }
             openssl_error(ctx->last_error, sizeof(ctx->last_error), "TLS write failed");
             return -1;
         }
         sent += (size_t)n;
     }
     return (int)sent;
+}
+
+int tls_failed(const TlsContext *ctx)
+{
+    (void)ctx;
+    return 0;
 }
 
 int tls_recv(TlsContext *ctx, void *buf, size_t len)
