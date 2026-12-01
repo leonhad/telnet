@@ -13,6 +13,7 @@
 #define SE 240
 #define NAWS 31
 #define TERM 24
+#define ENVIRON 36
 #define NEW_ENVIRON 39
 
 static void expect_buf(const ByteBuf *buf, const unsigned char *expected, const size_t n)
@@ -116,10 +117,11 @@ int main(void)
         static const unsigned char expect_will_newenv[] = {IAC, WILL, NEW_ENVIRON};
         static const unsigned char send_newenv[] = {IAC, SB, NEW_ENVIRON, 1, IAC, SE};
         static const unsigned char expect_newenv[] = {
-            IAC, SB, NEW_ENVIRON, 0,
-            1, 'U', 'S', 'E', 'R', 2, 'a', 'l', 'i', 'c', 'e',
-            1, 'L', 'A', 'N', 'G', 2,
-            'C', '.', 'U', 'T', 'F', '-', '8', IAC, SE
+            IAC, SB, NEW_ENVIRON, 0 /* IS */,
+            0 /* VAR */, 'U', 'S', 'E', 'R',
+            1 /* VALUE */, 'a', 'l', 'i', 'c', 'e',
+            0 /* VAR */, 'L', 'A', 'N', 'G',
+            1 /* VALUE */, 'C', '.', 'U', 'T', 'F', '-', '8', IAC, SE
         };
 
         telnet_feed(&t, do_newenv, sizeof(do_newenv));
@@ -229,8 +231,9 @@ int main(void)
             IAC, SB, NEW_ENVIRON, 1, 0, 'L', 'A', 'N', 'G', IAC, SE
         };
         static const unsigned char expect_lang_only[] = {
-            IAC, SB, NEW_ENVIRON, 0,
-            1, 'L', 'A', 'N', 'G', 2, 'C', '.', 'U', 'T', 'F', '-', '8',
+            IAC, SB, NEW_ENVIRON, 0 /* IS */,
+            0 /* VAR */, 'L', 'A', 'N', 'G',
+            1 /* VALUE */, 'C', '.', 'U', 'T', 'F', '-', '8',
             IAC, SE
         };
 
@@ -248,8 +251,9 @@ int main(void)
             IAC, SB, NEW_ENVIRON, 1, 0, 'U', 'S', 'E', 'R', IAC, SE
         };
         static const unsigned char expect_user_only[] = {
-            IAC, SB, NEW_ENVIRON, 0,
-            1, 'U', 'S', 'E', 'R', 2, 'a', 'l', 'i', 'c', 'e',
+            IAC, SB, NEW_ENVIRON, 0 /* IS */,
+            0 /* VAR */, 'U', 'S', 'E', 'R', 1 /* VALUE */,
+            'a', 'l', 'i', 'c', 'e',
             IAC, SE
         };
 
@@ -273,6 +277,49 @@ int main(void)
         assert(t.newenv_lang_requested == 0);
         telnet_send_newenv(&t);
         expect_buf(&t.out, expect_empty, sizeof(expect_empty));
+        buf_clear(&t.out);
+    }
+
+    /* Older ENVIRON (RFC 1408) uses the same encoding; reply with the option
+     * the server actually negotiated. Use a fresh client because this session
+     * already accepted NEW-ENVIRON and must decline the conflicting option. */
+    {
+        static const unsigned char do_environ[] = {IAC, DO, ENVIRON};
+        static const unsigned char expect_will_environ[] = {IAC, WILL, ENVIRON};
+        static const unsigned char send_environ[] = {IAC, SB, ENVIRON, 1, IAC, SE};
+        static const unsigned char expect_environ[] = {
+            IAC, SB, ENVIRON, 0 /* IS */,
+            0 /* VAR */, 'U', 'S', 'E', 'R', 1 /* VALUE */,
+            'a', 'l', 'i', 'c', 'e',
+            0 /* VAR */, 'L', 'A', 'N', 'G',
+            1 /* VALUE */, 'C', '.', 'U', 'T', 'F', '-', '8',
+            IAC, SE
+        };
+        Telnet env_t;
+
+        telnet_init(&env_t, "vt100", TELNET_ECHO_AUTO);
+        telnet_set_user(&env_t, "alice");
+
+        telnet_feed(&env_t, do_environ, sizeof(do_environ));
+        expect_buf(&env_t.out, expect_will_environ, sizeof(expect_will_environ));
+        buf_clear(&env_t.out);
+
+        telnet_feed(&env_t, send_environ, sizeof(send_environ));
+        assert(env_t.newenv_requested == 1);
+        assert(env_t.env_option == ENVIRON);
+        telnet_send_newenv(&env_t);
+        expect_buf(&env_t.out, expect_environ, sizeof(expect_environ));
+        telnet_free(&env_t);
+    }
+
+    {
+        /* A second environment option must be declined, not acknowledged. */
+        static const unsigned char do_environ[] = {IAC, DO, ENVIRON};
+        static const unsigned char expect_wont_environ[] = {IAC, WONT, ENVIRON};
+
+        buf_clear(&t.out);
+        telnet_feed(&t, do_environ, sizeof(do_environ));
+        expect_buf(&t.out, expect_wont_environ, sizeof(expect_wont_environ));
         buf_clear(&t.out);
     }
 

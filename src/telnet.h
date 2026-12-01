@@ -13,6 +13,7 @@ enum {
     TEL_OPT_TERM = 24,
     TEL_OPT_NAWS = 31,
     TEL_OPT_LINEMODE = 34,
+    TEL_OPT_ENVIRON = 36,
     TEL_OPT_NEW_ENVIRON = 39
 };
 
@@ -43,6 +44,8 @@ typedef struct {
     int newenv_requested;
     int newenv_user_requested;
     int newenv_lang_requested;
+    int env_option; /* NEW_ENVIRON or ENVIRON, matching the server's request */
+    int env_negotiated; /* 0, ENVIRON or NEW_ENVIRON once one is accepted */
 
     char term[64];
     char user[128];
@@ -52,7 +55,7 @@ void telnet_init(Telnet *t, const char *term, int echo_mode);
 
 void telnet_free(Telnet *t);
 
-/* Set the login name advertised through NEW-ENVIRON USER. */
+/* Set the login name advertised through NEW-ENVIRON/ENVIRON USER. */
 void telnet_set_user(Telnet *t, const char *user);
 
 /* Feed bytes received from the server. Replies land in t->out, printable

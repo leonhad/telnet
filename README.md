@@ -77,7 +77,7 @@ help, ?         list commands
 - Telnet state machine that survives split reads:
   - accepts server `WILL ECHO` / `WILL SGA` and declines unwanted options;
   - advertises `TERM`, `NAWS` and `SGA`, escapes IAC in outgoing data;
-  - answers terminal-type, window-size and NEW-ENVIRON queries (exports `LANG=C.UTF-8` so remote shells handle UTF-8 correctly).
+  - answers terminal-type, window-size and NEW-ENVIRON/ENVIRON queries (exports `USER` when `--login` is given and `LANG=C.UTF-8` so remote shells handle UTF-8 correctly).
 - NAWS updates on terminal resize.
 - Network Virtual Terminal input/output translation (`CRLF`, `CR NUL`, lone `LF`).
 - Typed backslash escapes for newlines, control characters and raw bytes.

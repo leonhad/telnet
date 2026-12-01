@@ -2,6 +2,17 @@
 
 #include <string.h>
 
+/* NEW-ENVIRON subnegotiation bytes (RFC 1572). */
+enum {
+    NEWENV_IS = 0,
+    NEWENV_SEND = 1,
+    NEWENV_INFO = 2,
+    NEWENV_VAR = 0,
+    NEWENV_VALUE = 1,
+    NEWENV_ESC = 2,
+    NEWENV_USERVAR = 3
+};
+
 /* Telnet protocol bytes. */
 enum {
     IAC = 255,
@@ -100,9 +111,18 @@ static void handle_do(Telnet *t, const unsigned char opt) {
             neg(t, WILL, opt);
             t->naws_requested = 1;
             break;
+        case TEL_OPT_ENVIRON:
         case TEL_OPT_NEW_ENVIRON:
-            /* Wait for the server's SEND subnegotiation before replying. */
-            neg(t, WILL, opt);
+            /* Support the first environment option the server offers. Accepting
+             * both makes some telnetd versions wait for a reply on the option
+             * they did not send a SEND for. */
+            if (t->env_negotiated != 0 && t->env_negotiated != opt) {
+                neg(t, WONT, opt);
+            } else {
+                t->env_negotiated = opt;
+                t->env_option = opt;
+                neg(t, WILL, opt);
+            }
             break;
         default:
             /* DO asks us to enable an option; the correct refusal is WONT, not
@@ -142,7 +162,7 @@ static int newenv_name_is(const Telnet *t, size_t start, const size_t end,
 
     for (size_t i = start; i < end; ++i) {
         unsigned char c = t->sub.data[i];
-        if (c == 2 /* ESC */ && i + 1 < end) {
+        if (c == NEWENV_ESC && i + 1 < end) {
             c = t->sub.data[++i];
         }
         if (name[n] == '\0' || c != (unsigned char) name[n]) {
@@ -165,14 +185,14 @@ static void parse_newenv_request(Telnet *t) {
     while (i < t->sub.len) {
         const unsigned char kind = t->sub.data[i++];
 
-        if (kind != 0 /* VAR */ && kind != 3 /* USERVAR */) {
+        if (kind != NEWENV_VAR && kind != NEWENV_USERVAR) {
             continue;
         }
         all = 0;
         const size_t start = i;
-        while (i < t->sub.len && t->sub.data[i] != 0 &&
-               t->sub.data[i] != 3) {
-            if (t->sub.data[i] == 2 /* ESC */ && i + 1 < t->sub.len) {
+        while (i < t->sub.len && t->sub.data[i] != NEWENV_VAR &&
+               t->sub.data[i] != NEWENV_USERVAR) {
+            if (t->sub.data[i] == NEWENV_ESC && i + 1 < t->sub.len) {
                 ++i;
             }
             ++i;
@@ -204,9 +224,11 @@ static void finish_subnegotiation(Telnet *t) {
         t->term_requested = 1;
     } else if (t->subopt == TEL_OPT_NAWS) {
         t->naws_requested = 1;
-    } else if (t->subopt == TEL_OPT_NEW_ENVIRON && t->sub.len > 0 &&
-               t->sub.data[0] == 1 /* SEND */) {
+    } else if ((t->subopt == TEL_OPT_NEW_ENVIRON ||
+                t->subopt == TEL_OPT_ENVIRON) && t->sub.len > 0 &&
+               t->sub.data[0] == NEWENV_SEND) {
         t->newenv_requested = 1;
+        t->env_option = t->subopt;
         parse_newenv_request(t);
     }
     buf_clear(&t->sub);
@@ -258,6 +280,7 @@ void telnet_init(Telnet *t, const char *term, const int echo_mode) {
     memset(t, 0, sizeof(*t));
     t->state = STATE_DATA;
     t->subopt = -1;
+    t->env_option = TEL_OPT_NEW_ENVIRON;
     t->echo_mode = echo_mode;
     t->local_echo = echo_mode != TELNET_ECHO_OFF;
     t->remote_echo = 0;
@@ -414,11 +437,25 @@ void telnet_send_term(Telnet *t) {
     (void) buf_putc(&t->out, SE);
 }
 
+/* Append a NEW-ENVIRON name or value. VAR, VALUE, ESC and USERVAR bytes inside
+ * the data must be quoted with ESC; IAC is doubled as in every subnegotiation. */
+static void append_env_text(Telnet *t, const char *s) {
+    for (size_t i = 0; s[i] != '\0'; ++i) {
+        const unsigned char c = (unsigned char) s[i];
+        if (c == IAC) {
+            (void) buf_putc(&t->out, IAC);
+        } else if (c <= NEWENV_USERVAR) {
+            (void) buf_putc(&t->out, NEWENV_ESC);
+        }
+        (void) buf_putc(&t->out, c);
+    }
+}
+
 static void append_env(Telnet *t, const char *name, const char *value) {
-    (void) buf_putc(&t->out, 1); /* VAR */
-    append_escaped(t, (const unsigned char *) name, strlen(name));
-    (void) buf_putc(&t->out, 2); /* VALUE */
-    append_escaped(t, (const unsigned char *) value, strlen(value));
+    (void) buf_putc(&t->out, NEWENV_VAR);
+    append_env_text(t, name);
+    (void) buf_putc(&t->out, NEWENV_VALUE);
+    append_env_text(t, value);
 }
 
 void telnet_send_newenv(Telnet *t) {
@@ -428,8 +465,8 @@ void telnet_send_newenv(Telnet *t) {
 
     (void) buf_putc(&t->out, IAC);
     (void) buf_putc(&t->out, SB);
-    (void) buf_putc(&t->out, TEL_OPT_NEW_ENVIRON);
-    (void) buf_putc(&t->out, 0); /* IS */
+    (void) buf_putc(&t->out, (unsigned char) t->env_option);
+    (void) buf_putc(&t->out, NEWENV_IS);
     if (t->newenv_user_requested && t->user[0] != '\0') {
         append_env(t, user, t->user);
     }

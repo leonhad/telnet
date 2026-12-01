@@ -37,7 +37,7 @@ static void print_help(const char *prog) {
            "  -4, --ipv4        Force IPv4\n"
            "  -6, --ipv6        Force IPv6\n"
            "  -t, --term NAME   Terminal type to advertise (default: $TERM or xterm)\n"
-           "  -l, --login USER  Advertise USER through Telnet NEW-ENVIRON\n"
+           "  -l, --login USER  Advertise USER through Telnet NEW-ENVIRON/ENVIRON\n"
            "      --tls         Wrap the session in TLS (default port: 992)\n"
            "      --insecure    Do not verify the server certificate (with --tls)\n"
            "      --echo        Always echo typed characters locally\n"
