@@ -42,9 +42,7 @@ static void print_help(const char *prog) {
            "      --no-echo     Never echo typed characters locally\n"
            "  -h, --help        Show this help and exit\n"
            "  -v, --version     Show version and exit\n"
-           "\n"
-           "While connected, press Ctrl-] for a local command prompt\n"
-           "(quit, close, help, status, term NAME).\n",
+           "\n",
            prog);
 }
 
