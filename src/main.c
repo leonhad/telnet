@@ -616,9 +616,12 @@ int main(int argc, char **argv) {
             host, port, use_tls ? " (TLS)" : "");
     fflush(stdout);
 
+    ByteBuf pending = {0};
+
+    buf_reserve(&pending, INPUT_CHUNK);
+
     while (!quit && !g_stop) {
         unsigned char buf[INPUT_CHUNK];
-        ByteBuf pending = {0};
         int stdin_ready = 0;
         int sock_ready = 0;
         int resized = 0;
@@ -670,7 +673,7 @@ int main(int argc, char **argv) {
                     if (tel.local_echo) {
                         (void) echo_feed(terminal, &echo_state, decoded[j], &last_cr);
                     }
-                    if (buf_putc(&pending, decoded[j]) != 0) {
+                    if (buf_putc_inline(&pending, decoded[j]) != 0) {
                         quit = 1;
                     }
                 }
@@ -680,7 +683,7 @@ int main(int argc, char **argv) {
         if (pending.len > 0 && !quit) {
             telnet_send_data(&tel, pending.data, pending.len);
         }
-        buf_free(&pending);
+        buf_clear(&pending);
 
         if (tel.naws_requested) {
             telnet_send_naws(&tel, cols, rows);
@@ -698,6 +701,8 @@ int main(int argc, char **argv) {
             quit = 1;
         }
     }
+
+    buf_free(&pending);
 
     if (tls != NULL) {
         tls_shutdown(tls);

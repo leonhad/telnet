@@ -3,7 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-static int buf_reserve(ByteBuf *buf, const size_t extra) {
+int buf_reserve(ByteBuf *buf, const size_t extra) {
     if (extra > (size_t) -1 - buf->len) {
         return -1;
     }

@@ -9,9 +9,19 @@ typedef struct {
     size_t cap;
 } ByteBuf;
 
+int buf_reserve(ByteBuf *buf, size_t extra);
+
 int buf_append(ByteBuf *buf, const void *src, size_t n);
 
 int buf_putc(ByteBuf *buf, unsigned char c);
+
+static inline int buf_putc_inline(ByteBuf *buf, const unsigned char c) {
+    if (buf->len < buf->cap) {
+        buf->data[buf->len++] = c;
+        return 0;
+    }
+    return buf_putc(buf, c);
+}
 
 void buf_clear(ByteBuf *buf);
 
