@@ -1,8 +1,12 @@
+2026-12-02  Leonardo Alves da Costa <leonhad@gmail.com>
+
+	* Removed the Ctrl+] command.
+
 2026-12-01  Leonardo Alves da Costa <leonhad@gmail.com>
 
 	* Fixed the -l command.
 	* Resolve security and robustness findings.
-	* Fixed Ctrl+arrows keys combination.
+	* Fixed Ctrl+Arrows keys combination.
 	* Removed program icon to reduce executable size.
 
 2026-11-30  Leonardo Alves da Costa <leonhad@gmail.com>

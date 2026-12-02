@@ -4,7 +4,6 @@
 #include "tls.h"
 #include "utf8.h"
 
-#include <ctype.h>
 #include <locale.h>
 #include <signal.h>
 #include <stdio.h>
@@ -17,7 +16,6 @@
 #endif
 
 #define INPUT_CHUNK 4096
-#define ESC_CHAR 0x1d /* Ctrl-] */
 
 static volatile sig_atomic_t g_stop = 0;
 
@@ -50,16 +48,6 @@ static void print_help(const char *prog) {
            prog);
 }
 
-static int ieq(const char *a, const char *b) {
-    while (*a != '\0' && *b != '\0') {
-        if (tolower((unsigned char) *a) != tolower((unsigned char) *b)) {
-            return 0;
-        }
-        ++a;
-        ++b;
-    }
-    return *a == '\0' && *b == '\0';
-}
 
 #ifndef _WIN32
 /* Wait until sock is readable/writable, or the timeout expires. Returns 0 when
@@ -472,177 +460,6 @@ static int pump_socket(PortTerminal *term, const NetSocket sock, TlsContext *tls
     return 0;
 }
 
-typedef enum {
-    CMD_AGAIN,
-    CMD_RESUME,
-    CMD_QUIT
-} CommandResult;
-
-static void print_command_help(void) {
-    fputs("\r\nCommands:\r\n"
-          "  quit, q, exit     Close the connection and exit\r\n"
-          "  close, c          Close the connection and exit\r\n"
-          "  status, s         Show connection information\r\n"
-          "  term NAME         Change the advertised terminal type\r\n"
-          "  help, ?           Show this list\r\n"
-          "  <empty>           Return to the session\r\n",
-          stdout);
-}
-
-static void print_status(Telnet *tel, const int cols, const int rows) {
-    fprintf(stdout,
-            "\r\n  Terminal:    %s\r\n"
-            "  Window:      %d x %d\r\n"
-            "  Local echo:  %s\r\n"
-            "  Remote echo: %s\r\n",
-            tel->term, cols, rows,
-            tel->local_echo ? "on" : "off",
-            tel->remote_echo ? "on" : "off");
-}
-
-static CommandResult command_mode(PortTerminal *term, const NetSocket sock, TlsContext *tls,
-                                  Telnet *tel, int *cols, int *rows, int *last_cr) {
-    for (;;) {
-        ByteBuf line = {0};
-        EchoState echo;
-        int done = 0;
-        CommandResult result = CMD_AGAIN;
-
-        echo_init(&echo);
-        fputs("\r\ntelnet> ", stdout);
-        fflush(stdout);
-
-        while (!done && !g_stop) {
-            unsigned char buf[INPUT_CHUNK];
-            int stdin_ready = 0;
-            int sock_ready = 0;
-            int resized = 0;
-
-            const size_t pending = tls_pending(tls);
-            if (tls_failed(tls)) {
-                fprintf(stderr, "telnet: receive failed: %s\r\n", tls_error(tls));
-                result = CMD_QUIT;
-                break;
-            }
-            if (port_wait(term, sock, pending > 0 ? 0 : 100,
-                          &stdin_ready, &sock_ready, &resized) != 0) {
-                result = CMD_QUIT;
-                break;
-            }
-            if (pending > 0) {
-                sock_ready = 1;
-            }
-            if (resized) {
-                port_get_size(cols, rows);
-                telnet_send_naws(tel, *cols, *rows);
-                if (flush_out(tel, tls, sock) != 0) {
-                    result = CMD_QUIT;
-                    break;
-                }
-            }
-            if (sock_ready && pump_socket(term, sock, tls, tel, last_cr, cols, rows) != 0) {
-                result = CMD_QUIT;
-                break;
-            }
-            if (!stdin_ready) {
-                continue;
-            }
-
-            const int n = port_read_input(term, buf, sizeof(buf));
-            if (n < 0) {
-                result = CMD_QUIT;
-                break;
-            }
-            if (n == 0) {
-                continue;
-            }
-
-            for (int i = 0; i < n && !done; ++i) {
-                const unsigned char c = buf[i];
-
-                if (c == '\r' || c == '\n') {
-                    (void) echo_feed(term, &echo, c, last_cr);
-                    done = 1;
-                } else if (c == '\b' || c == 0x7f) {
-                    if (line.len > 0) {
-                        line.len = utf8_prev(line.data, line.len);
-                        echo_erase(term, &echo, last_cr);
-                    }
-                } else if (echo_feed(term, &echo, c, last_cr)) {
-                    (void) buf_putc(&line, c);
-                }
-            }
-        }
-
-        if (result == CMD_QUIT || g_stop) {
-            buf_free(&line);
-            return CMD_QUIT;
-        }
-
-        if (buf_putc(&line, '\0') == 0) {
-            ByteBuf decoded = {0};
-
-            if (special_decode_string((const char *) line.data, &decoded) != 0 ||
-                buf_putc(&decoded, '\0') != 0) {
-                buf_free(&decoded);
-                buf_free(&line);
-                return CMD_QUIT;
-            }
-
-            char *cmd = (char *) decoded.data;
-            while (*cmd != '\0' && isspace((unsigned char) *cmd)) {
-                ++cmd;
-            }
-
-            char *arg = cmd + strlen(cmd);
-            while (arg > cmd && isspace((unsigned char) arg[-1])) {
-                --arg;
-            }
-            *arg = '\0';
-
-            arg = cmd;
-            while (*arg != '\0' && !isspace((unsigned char) *arg)) {
-                ++arg;
-            }
-            if (*arg != '\0') {
-                *arg++ = '\0';
-                while (*arg != '\0' && isspace((unsigned char) *arg)) {
-                    ++arg;
-                }
-            }
-
-            if (*cmd == '\0' || ieq(cmd, "resume") || ieq(cmd, "r")) {
-                result = CMD_RESUME;
-            } else if (ieq(cmd, "quit") || ieq(cmd, "q") ||
-                       ieq(cmd, "exit") || ieq(cmd, "close") || ieq(cmd, "c")) {
-                result = CMD_QUIT;
-            } else if (ieq(cmd, "help") || strcmp(cmd, "?") == 0) {
-                print_command_help();
-            } else if (ieq(cmd, "status") || ieq(cmd, "s")) {
-                print_status(tel, *cols, *rows);
-            } else if (ieq(cmd, "term") && *arg != '\0') {
-                size_t j;
-                for (j = 0; arg[j] != '\0' && j + 1 < sizeof(tel->term); ++j) {
-                    tel->term[j] = arg[j];
-                }
-                tel->term[j] = '\0';
-                telnet_send_term(tel);
-                if (flush_out(tel, tls, sock) != 0) {
-                    result = CMD_QUIT;
-                }
-            } else {
-                fputs("\r\ntelnet: unknown command (try 'help')\r\n", stdout);
-            }
-            buf_free(&decoded);
-        }
-
-        buf_free(&line);
-        if (result != CMD_AGAIN) {
-            return result;
-        }
-    }
-}
-
 int main(int argc, char **argv) {
     const char *prog = argc > 0 ? argv[0] : "telnet";
     const char *host = NULL;
@@ -795,7 +612,7 @@ int main(int argc, char **argv) {
         quit = 1;
     }
 
-    fprintf(stdout, "Connected to %s:%s%s. Escape character is '^]'.\r\n\r\n",
+    fprintf(stdout, "Connected to %s:%s%s.\r\n\r\n",
             host, port, use_tls ? " (TLS)" : "");
     fflush(stdout);
 
@@ -847,28 +664,6 @@ int main(int argc, char **argv) {
                 size_t count;
                 size_t j;
 
-                if (c == ESC_CHAR) {
-                    count = special_flush(&special, decoded, sizeof(decoded));
-                    for (j = 0; j < count && !quit; ++j) {
-                        if (buf_putc(&pending, decoded[j]) != 0) {
-                            quit = 1;
-                        }
-                    }
-                    if (pending.len > 0) {
-                        telnet_send_data(&tel, pending.data, pending.len);
-                        buf_clear(&pending);
-                    }
-                    if (flush_out(&tel, tls, sock) != 0) {
-                        quit = 1;
-                        break;
-                    }
-                    if (command_mode(terminal, sock, tls, &tel, &cols, &rows,
-                                     &last_cr) == CMD_QUIT) {
-                        quit = 1;
-                    }
-                    echo_init(&echo_state);
-                    continue;
-                }
 
                 count = special_feed_key(&special, c, decoded, sizeof(decoded));
                 for (j = 0; j < count && !quit; ++j) {

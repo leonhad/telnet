@@ -51,25 +51,6 @@ telnet --tls --insecure 192.0.2.1 992    # skip certificate checks
 
 `--tls` negotiates TLS immediately after the TCP connection, then runs the same Telnet session over the encrypted channel. Certificate chain and host name are verified by default, and TLS 1.2 or newer is required; `--insecure` disables certificate checks and should only be used with servers you trust. An explicit port always overrides the TLS default.
 
-## UTF-8
-
-Input and output are UTF-8 by default. On Windows the console code pages are switched to UTF-8 while connected and restored on exit; UTF-16 console keys, including surrogate pairs used by emoji, are converted to UTF-8. UTF-8 output is written with `WriteConsoleW`, so rendering does not depend on the console output code page. On POSIX the client calls `setlocale(LC_ALL, "")` and relies on the terminal locale (for example `LANG=en_US.UTF-8`).
-
-Local echo and command-line editing understand multibyte characters: backspace removes a whole codepoint, and East Asian/emoji characters are treated as two columns. Telnet IAC escaping works on bytes, so UTF-8 passes through the protocol unchanged.
-
-## Special characters
-
-Press **Ctrl-]** for a local command prompt:
-
-```text
-quit, q, exit   close the connection and exit
-close, c        close the connection and exit
-status, s       show terminal/echo/size information
-term NAME       change the advertised terminal type
-help, ?         list commands
-<empty>         return to the session
-```
-
 ## Features
 
 - TCP connection via `getaddrinfo` (IPv4 preferred, IPv6 fallback) with `TCP_NODELAY` for responsive interactive input.
@@ -86,3 +67,9 @@ help, ?         list commands
 - Optional TLS transport with certificate/host verification (Schannel on Windows, OpenSSL elsewhere); all Telnet behavior is unchanged over TLS.
 - UTF-8 input, output and local echo, including wide characters and emoji.
 - Winsock on Windows, BSD sockets/POSIX termios elsewhere.
+
+* * *
+
+Copyright (C) 2026 Leonardo Alves da Costa.
+
+Copying and distribution of this file, with or without modification,are permitted in any medium without royalty provided the copyrightnotice and this notice are preserved. This file is offered as-is,without warranty of any kind.
