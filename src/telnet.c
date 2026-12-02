@@ -329,7 +329,11 @@ void telnet_feed(Telnet *t, const unsigned char *data, const size_t len) {
                 if (c == IAC) {
                     t->state = STATE_IAC;
                 } else {
-                    (void) buf_putc_inline(&t->text, c);
+                    size_t start = i;
+                    while (i + 1 < len && data[i + 1] != IAC) {
+                        ++i;
+                    }
+                    (void) buf_append(&t->text, data + start, i - start + 1);
                 }
                 break;
 

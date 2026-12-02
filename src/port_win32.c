@@ -119,6 +119,19 @@ static void emit_utf8(const PortTerminal *term, const unsigned char *seq, const 
     }
 }
 
+static void flush_ascii(PortTerminal *term, const unsigned char *data, size_t len) {
+    WCHAR wide[1024];
+    while (len > 0) {
+        size_t n = len < sizeof(wide) / sizeof(wide[0]) ? len : sizeof(wide) / sizeof(wide[0]);
+        for (size_t i = 0; i < n; ++i) {
+            wide[i] = data[i];
+        }
+        write_wide(term, wide, n);
+        data += n;
+        len -= n;
+    }
+}
+
 void port_write_utf8(PortTerminal *term, const unsigned char *data, const size_t len) {
     if (term == NULL || !term->console_output) {
         if (len > 0) {
@@ -162,8 +175,12 @@ void port_write_utf8(PortTerminal *term, const unsigned char *data, const size_t
         }
 
         if (c < 0x80) {
-            WCHAR wide = c;
-            write_wide(term, &wide, 1);
+            size_t start = i;
+            while (i < len && data[i] < 0x80) {
+                ++i;
+            }
+            flush_ascii(term, data + start, i - start);
+            --i;
             continue;
         }
 

@@ -264,31 +264,46 @@ static int flush_out(Telnet *tel, TlsContext *tls, const NetSocket sock) {
  * bare carriage return, and a lone LF is treated as a newline. */
 static void display_text(PortTerminal *term, Telnet *tel, int *last_cr) {
     static const unsigned char crlf[] = {'\r', '\n'};
+    size_t start = 0;
 
     for (size_t i = 0; i < tel->text.len; ++i) {
         unsigned char c = tel->text.data[i];
 
+        if (*last_cr) {
+            *last_cr = 0;
+            if (c == '\n' || c == '\0') {
+                /* CR already emitted; LF completes newline, NUL is padding. */
+                start = i + 1;
+                if (c == '\n') {
+                    static const unsigned char lf = '\n';
+                    port_write_utf8(term, &lf, 1);
+                }
+                continue;
+            }
+        }
+
         if (c == '\r') {
-            /* NVT CR starts either CRLF (newline) or CR NUL (bare CR). Emit
-             * the CR now and decide what to do with the next byte. */
+            if (i > start) {
+                port_write_utf8(term, tel->text.data + start, i - start);
+            }
             port_write_utf8(term, &c, 1);
             *last_cr = 1;
+            start = i + 1;
         } else if (c == '\n') {
-            /* A LF after CR completes the newline; only the LF is needed
-             * because the CR was already written. A lone LF needs both. */
-            if (*last_cr) {
-                port_write_utf8(term, &c, 1);
-            } else {
-                port_write_utf8(term, crlf, sizeof(crlf));
+            if (i > start) {
+                port_write_utf8(term, tel->text.data + start, i - start);
             }
-            *last_cr = 0;
+            port_write_utf8(term, crlf, sizeof(crlf));
+            start = i + 1;
         } else if (c == '\0') {
-            /* NVT padding after CR; stray NULs are not printable either. */
-            *last_cr = 0;
-        } else {
-            port_write_utf8(term, &c, 1);
-            *last_cr = 0;
+            if (i > start) {
+                port_write_utf8(term, tel->text.data + start, i - start);
+            }
+            start = i + 1;
         }
+    }
+    if (!*last_cr && tel->text.len > start) {
+        port_write_utf8(term, tel->text.data + start, tel->text.len - start);
     }
     if (tel->text.len > 0) {
         port_flush_utf8(term);
@@ -353,7 +368,6 @@ static void echo_erase(PortTerminal *term, EchoState *e, int *last_cr) {
         port_write_utf8(term, backspace, 1);
     }
     *last_cr = 0;
-    port_flush_utf8(term);
 }
 
 /* Echoes one input byte. Returns 1 when the byte belongs to displayed text. */
@@ -667,7 +681,6 @@ int main(int argc, char **argv) {
                 size_t count;
                 size_t j;
 
-
                 count = special_feed_key(&special, c, decoded, sizeof(decoded));
                 for (j = 0; j < count && !quit; ++j) {
                     if (tel.local_echo) {
@@ -677,6 +690,9 @@ int main(int argc, char **argv) {
                         quit = 1;
                     }
                 }
+            }
+            if (tel.local_echo) {
+                port_flush_utf8(terminal);
             }
         }
 
