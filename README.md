@@ -72,4 +72,4 @@ telnet --tls --insecure 192.0.2.1 992    # skip certificate checks
 
 Copyright (C) 2026 Leonardo Alves da Costa.
 
-Copying and distribution of this file, with or without modification,are permitted in any medium without royalty provided the copyrightnotice and this notice are preserved. This file is offered as-is,without warranty of any kind.
+Copying and distribution of this file, with or without modification, are permitted in any medium without royalty provided the copyright notice and this notice are preserved. This file is offered as-is, without warranty of any kind.
